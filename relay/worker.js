@@ -38,6 +38,8 @@ const ALLOWED_ENDPOINTS = new Set([
   "adtServcCnclsSttus.json",
   "accnutAdtorNonAdtServcCnclsSttus.json",
   "majorstock.json",
+  "piicDecsn.json",
+  "tsstkDpDecsn.json",
 ]);
 
 const CORS_HEADERS = {
