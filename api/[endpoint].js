@@ -54,6 +54,8 @@ const ALLOWED_ENDPOINTS = new Set([
   "adtServcCnclsSttus.json",               // 감사용역 계약 체결 현황
   "accnutAdtorNonAdtServcCnclsSttus.json", // 비감사용역 계약 체결 현황
   "majorstock.json",                       // 주식등의 대량보유상황보고 (보고서 페이지)
+  "piicDecsn.json",                        // 유상증자 결정 (보고서 페이지 · 투자 유치)
+  "tsstkDpDecsn.json",                     // 자기주식 처분 결정 (보고서 페이지 · 투자 유치)
 ]);
 
 /**
@@ -71,6 +73,8 @@ const NO_CACHE_ENDPOINTS = new Set([
   "bdwtIsDecsn.json",
   "exbdIsDecsn.json",
   "majorstock.json", // 대량보유 보고는 수시로 접수된다
+  "piicDecsn.json",   // 결정 공시는 수시로 접수된다
+  "tsstkDpDecsn.json",
 ]);
 
 const CACHE_SECONDS = 21600; // 6시간 — 정기보고서 제출 시점에만 값이 바뀐다
