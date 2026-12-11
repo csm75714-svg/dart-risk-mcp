@@ -353,19 +353,28 @@ async function dart(endpoint, params, tries = 3) {
 }
 
 /** 원문 문구 검색(/api/grep). */
+/** 원문 함수(/api/grep·/api/control) 호출 — 서버가 「다시 하면 나아질 수 있다」(retryable)고
+ *  알린 실패는 잠깐 쉬고 한 번 더 부른다. DART 한도(020)·점검·시간 초과는 대개 두 번째에 풀린다.
+ *  「DART에 파일이 없음(014)」처럼 다시 해도 같은 실패는 바로 그 이유를 돌려준다. */
+async function docApi(path, params, failLabel) {
+  for (let i = 0; i < 2; i++) {
+    let r;
+    try { r = await fetch(`${RELAY}/api/${path}?${new URLSearchParams(params)}`, { headers: { "X-DART-Key": key() } }); }
+    catch (e) { if (i === 0) { await sleep(2500); continue; } throw new Error("릴레이에 연결하지 못했습니다"); }
+    const j = await r.json().catch(() => ({}));
+    if (r.ok) return j;
+    const again = r.status >= 500 && j.retryable !== false;
+    if (i === 0 && again) { await sleep(2500); continue; }
+    throw new Error(j.error || `${failLabel} (HTTP ${r.status})`);
+  }
+}
 async function grep(rcp, terms) {
-  const r = await fetch(`${RELAY}/api/grep?${new URLSearchParams({ rcept_no: rcp, q: terms.join("|") })}`, { headers: { "X-DART-Key": key() } });
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.error || `원문 검색 실패 (HTTP ${r.status})`);
-  return j;
+  return docApi("grep", { rcept_no: rcp, q: terms.join("|") }, "원문 검색 실패");
 }
 
 /** 최대주주변경 원문 표 읽기(/api/control). */
 async function controlDetail(rcp) {
-  const r = await fetch(`${RELAY}/api/control?${new URLSearchParams({ rcept_no: rcp })}`, { headers: { "X-DART-Key": key() } });
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.error || `원문 표 읽기 실패 (HTTP ${r.status})`);
-  return j;
+  return docApi("control", { rcept_no: rcp }, "원문 표 읽기 실패");
 }
 /** 최근 최대주주변경 공시 한 건과 그 정정본(최신 1건)을 읽는다.
  *  「…변경을수반하는…계약체결」류 예고성 공시는 「1. 변경내용」 표가 없어 뺀다(core와 같은 규칙).

@@ -135,8 +135,11 @@ def test_대량보유_보고자를_최대주주라_단정하지_않는다():
 
 
 def test_controlDetail은_이용자_키만_보낸다():
+    # 호출은 공용 docApi가 한다(실패 시 한 번 더 시도) — 키는 거기서 헤더로만 실린다.
     fn = _cut_fn("controlDetail")
-    assert '"X-DART-Key": key()' in fn and "/api/control" in fn
+    assert 'docApi("control"' in fn
+    api = _cut_fn("docApi")
+    assert '"X-DART-Key": key()' in api and "/api/${path}" in api
 
 
 # ── 정정 대비표 · 리픽싱 최저조정가액 (꼭 필요한 두 가지만 덧붙임) ─────────────
