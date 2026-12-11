@@ -16,6 +16,8 @@
 """
 import re
 
+from tool_server.fetch_reason import fetch_failed
+
 from dart_risk_mcp.core.dart_client import (
     _is_amended_document,
     classify_holder_type,
@@ -61,7 +63,7 @@ def handle_control(query: dict, api_key: str) -> tuple[int, dict]:
     try:
         text = fetch_document_text(rcept_no, api_key, max_chars=MAX_CHARS)
     except Exception:
-        return 502, {"error": _FETCH_FAILED_MSG}
+        return fetch_failed(rcept_no, _FETCH_FAILED_MSG)
     if not text:
-        return 502, {"error": _FETCH_FAILED_MSG}
+        return fetch_failed(rcept_no, _FETCH_FAILED_MSG)
     return 200, {"rcept_no": rcept_no, **parse_control_text(text)}

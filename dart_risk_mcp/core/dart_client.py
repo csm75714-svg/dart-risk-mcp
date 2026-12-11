@@ -1389,8 +1389,59 @@ def _detect_fund_anomaly(rec: dict) -> list[str]:
     return flags
 
 
+# 원문 ZIP을 못 받았을 때 그 이유 — 접수번호별 마지막 실패 사유(성공하면 지운다).
+# _fetch_document_zip은 실패를 None 하나로 돌려주는데, 그러면 화면이 「한도 초과」·
+# 「시간 초과」·「DART에 파일이 없음」을 같은 문장으로 말해 다시 시도해야 하는지 알 수
+# 없다(보고서 페이지 2026-12 제보). 반환 계약은 그대로 두고 이유만 옆에 남긴다.
+_doc_fetch_reason: dict[str, dict] = {}
+_DOC_REASON_MAX = 50
+# DART 응답 status → (설명, 다시 시도하면 나아질 수 있는가)
+_DOC_STATUS_TEXT = {
+    "010": ("등록되지 않은 인증키입니다", False),
+    "011": ("사용할 수 없는 인증키입니다", False),
+    "012": ("접근할 수 없는 IP입니다", False),
+    "013": ("조회된 데이터가 없습니다", False),
+    "014": ("DART에 이 공시의 원문 파일이 없습니다", False),
+    "020": ("DART 요청 한도를 넘었습니다", True),
+    "100": ("요청 값이 올바르지 않습니다", False),
+    "101": ("부적절한 접근입니다", False),
+    "800": ("DART 시스템 점검 중입니다", True),
+    "900": ("DART에서 정의되지 않은 오류가 났습니다", True),
+    "901": ("개인정보 보유기간이 지나 사용할 수 없는 키입니다", False),
+}
+_DOC_TRANSIENT = frozenset({"020", "800", "900"})
+
+
+def _set_doc_reason(rcept_no: str, code: str, text: str, retryable: bool) -> None:
+    if len(_doc_fetch_reason) >= _DOC_REASON_MAX and rcept_no not in _doc_fetch_reason:
+        _doc_fetch_reason.pop(next(iter(_doc_fetch_reason)))
+    _doc_fetch_reason[rcept_no] = {"code": code, "text": text, "retryable": retryable}
+
+
+def document_fetch_reason(rcept_no: str) -> dict | None:
+    """`_fetch_document_zip`이 None을 돌려준 마지막 이유.
+
+    {"code", "text", "retryable"} — code는 DART status(「014」 등) 또는
+    「timeout」·「http_502」·「bad_zip」·「zip_unsafe」·「network」·「no_key」.
+    성공했거나 아직 시도하지 않았으면 None.
+    """
+    return _doc_fetch_reason.get(rcept_no)
+
+
+def _dart_error_status(resp) -> tuple[str, str]:
+    """ZIP이 아닌 응답 본문에서 DART status·message를 읽는다(XML·JSON 모두)."""
+    body = resp.text if hasattr(resp, "text") else ""
+    m = re.search(r"<status>\s*(\d{3})\s*</status>", body or "") or re.search(r'"status"\s*:\s*"(\d{3})"', body or "")
+    msg = re.search(r"<message>\s*([^<]*?)\s*</message>", body or "") or re.search(r'"message"\s*:\s*"([^"]*)"', body or "")
+    return (m.group(1) if m else ""), (msg.group(1) if msg else "")
+
+
 def _fetch_document_zip(rcept_no: str, api_key: str) -> zipfile.ZipFile | None:
-    """DART document.xml에서 ZIP 다운로드. 인메모리 캐시 적용 (최대 5건, TTL 10분)."""
+    """DART document.xml에서 ZIP 다운로드. 인메모리 캐시 적용 (최대 5건, TTL 10분).
+
+    실패하면 None이고, 그 이유는 `document_fetch_reason(rcept_no)`가 준다.
+    DART가 HTTP 200 본문으로 주는 일시 오류(020 한도·800 점검·900)는 한 번 더 시도한다.
+    """
     now = time.time()
 
     # 캐시 확인
@@ -1403,42 +1454,68 @@ def _fetch_document_zip(rcept_no: str, api_key: str) -> zipfile.ZipFile | None:
                 del _zip_cache[rcept_no]
 
     if not api_key:
+        _set_doc_reason(rcept_no, "no_key", "DART 키가 없습니다", False)
         return None
 
-    try:
-        resp = _retry(
-            "GET", f"{DART_BASE}/document.xml",
-            params={"crtfc_key": api_key, "rcept_no": rcept_no},
-            timeout=30,
-        )
-        if resp.status_code != 200:
-            return None
-
-        ct = resp.headers.get("Content-Type", "")
-        if "application/json" in ct or ct.startswith("text/"):
-            return None
-
-        raw = resp.content
+    for attempt in range(2):
         try:
-            zf = zipfile.ZipFile(io.BytesIO(raw), metadata_encoding="cp949")
-        except zipfile.BadZipFile:
+            resp = _retry(
+                "GET", f"{DART_BASE}/document.xml",
+                params={"crtfc_key": api_key, "rcept_no": rcept_no},
+                timeout=30,
+            )
+            if resp.status_code != 200:
+                _set_doc_reason(rcept_no, f"http_{resp.status_code}",
+                                f"DART가 HTTP {resp.status_code}로 응답했습니다", resp.status_code >= 500)
+                return None
+
+            ct = resp.headers.get("Content-Type", "")
+            if "application/json" in ct or ct.startswith("text/"):
+                code, msg = _dart_error_status(resp)
+                text, retryable = _DOC_STATUS_TEXT.get(code, (msg or "DART가 원문 대신 오류 응답을 보냈습니다", True))
+                _set_doc_reason(rcept_no, code or "error_body", f"{text}{f' ({code})' if code else ''}", retryable)
+                if code in _DOC_TRANSIENT and attempt == 0:
+                    time.sleep(1.5)
+                    continue
+                return None
+
+            raw = resp.content
+            try:
+                zf = zipfile.ZipFile(io.BytesIO(raw), metadata_encoding="cp949")
+            except zipfile.BadZipFile:
+                code, msg = _dart_error_status(resp)
+                if code:
+                    text, retryable = _DOC_STATUS_TEXT.get(code, (msg or "DART 오류 응답", True))
+                    _set_doc_reason(rcept_no, code, f"{text} ({code})", retryable)
+                    if code in _DOC_TRANSIENT and attempt == 0:
+                        time.sleep(1.5)
+                        continue
+                else:
+                    _set_doc_reason(rcept_no, "bad_zip", "DART가 보낸 원문 파일이 깨져 있습니다", True)
+                return None
+
+            if not _is_zip_safe(zf):
+                log.warning("ZIP 안전 상한 초과로 거부 (%s)", rcept_no)
+                _set_doc_reason(rcept_no, "zip_unsafe", "원문 파일이 너무 커서 열지 않았습니다", False)
+                return None
+
+            # LRU: 오래된 항목 제거
+            if len(_zip_cache) >= _ZIP_CACHE_MAX:
+                oldest = min(_zip_cache, key=lambda k: _zip_cache[k][0])
+                del _zip_cache[oldest]
+
+            _zip_cache[rcept_no] = (now, raw)
+            _doc_fetch_reason.pop(rcept_no, None)
+            return zf
+
+        except requests.exceptions.Timeout:
+            _set_doc_reason(rcept_no, "timeout", "DART가 30초 안에 원문을 보내지 않았습니다(큰 문서이거나 DART가 느립니다)", True)
             return None
-
-        if not _is_zip_safe(zf):
-            log.warning("ZIP 안전 상한 초과로 거부 (%s)", rcept_no)
+        except Exception as e:
+            log.debug("ZIP 다운로드 실패 (%s): %s", rcept_no, e)
+            _set_doc_reason(rcept_no, "network", "DART에 연결하지 못했습니다", True)
             return None
-
-        # LRU: 오래된 항목 제거
-        if len(_zip_cache) >= _ZIP_CACHE_MAX:
-            oldest = min(_zip_cache, key=lambda k: _zip_cache[k][0])
-            del _zip_cache[oldest]
-
-        _zip_cache[rcept_no] = (now, raw)
-        return zf
-
-    except Exception as e:
-        log.debug("ZIP 다운로드 실패 (%s): %s", rcept_no, e)
-        return None
+    return None
 
 
 def _decode_zip_file(zf: zipfile.ZipFile, name: str) -> str:

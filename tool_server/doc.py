@@ -8,6 +8,8 @@ HTTP 껍데기(api/doc.py)와 분리된 순수 함수라 단위 테스트가 가
 """
 import re
 
+from tool_server.fetch_reason import fetch_failed
+
 from dart_risk_mcp.core.dart_client import fetch_disclosure_full
 
 _RCEPT_RE = re.compile(r"^\d{14}$")
@@ -52,10 +54,10 @@ def handle_doc(query: dict, api_key: str) -> tuple[int, dict]:
     try:
         result = fetch_disclosure_full(rcept_no, api_key, max_chars=max_chars) or {}
     except Exception:
-        return 502, {"error": _DART_FETCH_FAILED_MSG}
+        return fetch_failed(rcept_no, _DART_FETCH_FAILED_MSG)
 
     if not result.get("files"):
-        return 502, {"error": _DART_FETCH_FAILED_MSG}
+        return fetch_failed(rcept_no, _DART_FETCH_FAILED_MSG)
 
     text = result.get("text") or ""
     if not text:

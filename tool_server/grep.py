@@ -12,6 +12,8 @@
 """
 import re
 
+from tool_server.fetch_reason import fetch_failed
+
 from dart_risk_mcp.core.dart_client import (
     _decode_zip_file,
     _fetch_document_zip,
@@ -223,10 +225,10 @@ def handle_grep(query: dict, api_key: str) -> tuple[int, dict]:
     try:
         text, files = fetch_full_text(rcept_no, api_key)
     except Exception:
-        return 502, {"error": _FETCH_FAILED_MSG}
+        return fetch_failed(rcept_no, _FETCH_FAILED_MSG)
 
     if not files:
-        return 502, {"error": _FETCH_FAILED_MSG}
+        return fetch_failed(rcept_no, _FETCH_FAILED_MSG)
     if not text:
         return 404, {"error": "공시 원문을 찾을 수 없습니다"}
 
